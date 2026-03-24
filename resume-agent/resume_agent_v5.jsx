@@ -1,14 +1,22 @@
 import { useState } from "react";
+import ReactMarkdown from "react-markdown";
+import { diffLines } from "diff";
 
 const ANTHROPIC_KEY = import.meta.env.VITE_ANTHROPIC_API_KEY ?? "";
 const OPENAI_KEY = import.meta.env.VITE_OPENAI_API_KEY ?? "";
 
-async function callClaude(messages, system) {
+// Pricing per million tokens
+const PRICING = {
+  claude: { input: 3.0, output: 15.0 },   // claude-sonnet-4
+  openai: { input: 2.5, output: 10.0 },   // gpt-4o
+};
+
+async function callClaude(messages, system, apiKey) {
   const res = await fetch("https://api.anthropic.com/v1/messages", {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
-      "x-api-key": ANTHROPIC_KEY,
+      "x-api-key": apiKey,
       "anthropic-version": "2023-06-01",
       "anthropic-dangerous-direct-browser-access": "true",
     },
@@ -21,7 +29,11 @@ async function callClaude(messages, system) {
   });
   const data = await res.json();
   if (data.error) throw new Error(data.error.message);
-  return data.content.map((b) => b.text || "").join("");
+  return {
+    text: data.content.map((b) => b.text || "").join(""),
+    inputTokens: data.usage?.input_tokens ?? 0,
+    outputTokens: data.usage?.output_tokens ?? 0,
+  };
 }
 
 async function callGPT(messages, system, apiKey) {
@@ -39,12 +51,16 @@ async function callGPT(messages, system, apiKey) {
   });
   const data = await res.json();
   if (data.error) throw new Error(data.error.message);
-  return data.choices[0].message.content;
+  return {
+    text: data.choices[0].message.content,
+    inputTokens: data.usage?.prompt_tokens ?? 0,
+    outputTokens: data.usage?.completion_tokens ?? 0,
+  };
 }
 
-async function callLLM(messages, system, provider, openaiKey) {
+async function callLLM(messages, system, provider, claudeKey, openaiKey) {
   if (provider === "openai") return callGPT(messages, system, openaiKey);
-  return callClaude(messages, system);
+  return callClaude(messages, system, claudeKey);
 }
 
 function openInOverleaf(latex) {
@@ -62,7 +78,7 @@ function openInOverleaf(latex) {
   document.body.removeChild(form);
 }
 
-async function fetchJdFromUrl(url, provider, openaiKey) {
+async function fetchJdFromUrl(url, provider, claudeKey, openaiKey) {
   const prompt = `Fetch the job description from this URL and return ONLY the raw job description text — the full role summary, responsibilities, requirements, and qualifications. No commentary, no formatting, no preamble.\n\nURL: ${url}`;
 
   if (provider === "openai") {
@@ -86,7 +102,7 @@ async function fetchJdFromUrl(url, provider, openaiKey) {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
-      "x-api-key": ANTHROPIC_KEY,
+      "x-api-key": claudeKey,
       "anthropic-version": "2023-06-01",
       "anthropic-dangerous-direct-browser-access": "true",
     },
@@ -349,7 +365,7 @@ function BaseMdInput({ baseMd, setBaseMd }) {
   );
 }
 
-function JdInput({ jobDesc, setJobDesc, provider, openaiKey }) {
+function JdInput({ jobDesc, setJobDesc, provider, claudeKey, openaiKey }) {
   const [mode, setMode] = useState("paste"); // "paste" | "url"
   const [url, setUrl] = useState("");
   const [fetching, setFetching] = useState(false);
@@ -361,7 +377,7 @@ function JdInput({ jobDesc, setJobDesc, provider, openaiKey }) {
     if (!/^https?:\/\//i.test(url.trim())) { setFetchError("URL must start with http:// or https://"); return; }
     setFetching(true); setFetchError(""); setFetched(false); setJobDesc("");
     try {
-      const text = await fetchJdFromUrl(url.trim(), provider, openaiKey);
+      const text = await fetchJdFromUrl(url.trim(), provider, claudeKey, openaiKey);
       if (!text || text.length < 100) throw new Error("Could not extract enough content from that URL. Try pasting the text directly.");
       setJobDesc(text);
       setFetched(true);
@@ -425,8 +441,214 @@ function JdInput({ jobDesc, setJobDesc, provider, openaiKey }) {
   );
 }
 
+function ApiKeyInput({ label, storageKey, envFallback, value, onChange, onClear }) {
+  const [visible, setVisible] = useState(false);
+  const isFromEnv = !localStorage.getItem(storageKey) && !!envFallback;
+
+  return (
+    <div style={{ marginBottom: 12 }}>
+      <div style={{ fontSize: 11, fontWeight: 600, color: "var(--color-text-secondary)", marginBottom: 4, display: "flex", justifyContent: "space-between" }}>
+        <span>{label}</span>
+        {isFromEnv && <span style={{ color: "var(--color-text-tertiary)", fontWeight: 400 }}>.env</span>}
+      </div>
+      <div style={{ display: "flex", gap: 4 }}>
+        <input
+          type={visible ? "text" : "password"}
+          value={value}
+          onChange={e => onChange(e.target.value)}
+          placeholder={isFromEnv ? "Using key from .env" : "Paste API key…"}
+          style={{
+            flex: 1, minWidth: 0,
+            fontSize: 11, padding: "4px 7px",
+            border: "1px solid var(--color-border-secondary)",
+            borderRadius: 5, background: "var(--color-background-primary)",
+            color: "var(--color-text-primary)", fontFamily: "var(--font-mono)",
+          }}
+        />
+        <button
+          onClick={() => setVisible(v => !v)}
+          title={visible ? "Hide" : "Show"}
+          style={{ fontSize: 11, padding: "4px 7px", border: "1px solid var(--color-border-secondary)", borderRadius: 5, background: "var(--color-background-primary)", cursor: "pointer", color: "var(--color-text-secondary)", whiteSpace: "nowrap" }}
+        >
+          {visible ? "Hide" : "Show"}
+        </button>
+        <button
+          onClick={onClear}
+          title="Clear stored key"
+          style={{ fontSize: 11, padding: "4px 7px", border: "1px solid var(--color-border-secondary)", borderRadius: 5, background: "var(--color-background-primary)", cursor: "pointer", color: "var(--color-text-danger)", whiteSpace: "nowrap" }}
+        >
+          Clear
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function DiffView({ oldText, newText, onClose }) {
+  const hunks = diffLines(oldText, newText);
+  let oldLine = 1;
+  let newLine = 1;
+
+  // Build rows with line numbers
+  const rows = [];
+  for (const part of hunks) {
+    const lines = part.value.replace(/\n$/, "").split("\n");
+    for (const line of lines) {
+      if (part.added) {
+        rows.push({ type: "add", old: null, new: newLine++, text: line });
+      } else if (part.removed) {
+        rows.push({ type: "remove", old: oldLine++, new: null, text: line });
+      } else {
+        rows.push({ type: "context", old: oldLine++, new: newLine++, text: line });
+      }
+    }
+  }
+
+  const added   = rows.filter(r => r.type === "add").length;
+  const removed = rows.filter(r => r.type === "remove").length;
+
+  const bg    = { add: "#0d2b0d", remove: "#2b0d0d", context: "transparent" };
+  const color = { add: "#4ade80", remove: "#f87171", context: "var(--color-text-primary)" };
+  const gutter = { add: "#1a4d1a", remove: "#4d1a1a", context: "var(--color-background-tertiary)" };
+  const prefix = { add: "+", remove: "−", context: " " };
+
+  return (
+    <div style={{ marginTop: 24 }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+          <div style={{ fontSize: 13, fontWeight: 600 }}>Diff — base.md vs tailored</div>
+          <span style={{ fontSize: 12, color: "#4ade80" }}>+{added}</span>
+          <span style={{ fontSize: 12, color: "#f87171" }}>−{removed}</span>
+        </div>
+        <button style={{ fontSize: 12, background: "none", border: "none", cursor: "pointer", color: "var(--color-text-secondary)" }} onClick={onClose}>✕ Close</button>
+      </div>
+      <div style={{
+        border: "1px solid var(--color-border-secondary)",
+        borderRadius: 8, overflow: "hidden",
+        fontSize: 12, fontFamily: "var(--font-mono)",
+      }}>
+        {/* Header bar */}
+        <div style={{ background: "var(--color-background-tertiary)", padding: "6px 12px", fontSize: 11, color: "var(--color-text-tertiary)", borderBottom: "1px solid var(--color-border-secondary)", display: "flex", gap: 16 }}>
+          <span>base.md</span>
+          <span style={{ color: "var(--color-text-tertiary)" }}>→</span>
+          <span>tailored resume</span>
+        </div>
+        <div style={{ overflowX: "auto", maxHeight: 560, overflowY: "auto" }}>
+          <table style={{ width: "100%", borderCollapse: "collapse" }}>
+            <tbody>
+              {rows.map((row, i) => (
+                <tr key={i} style={{ background: bg[row.type] }}>
+                  {/* Old line number */}
+                  <td style={{
+                    width: 40, textAlign: "right", padding: "1px 8px",
+                    color: "var(--color-text-tertiary)", userSelect: "none",
+                    background: gutter[row.type], borderRight: "1px solid var(--color-border-secondary)",
+                    fontSize: 11,
+                  }}>
+                    {row.old ?? ""}
+                  </td>
+                  {/* New line number */}
+                  <td style={{
+                    width: 40, textAlign: "right", padding: "1px 8px",
+                    color: "var(--color-text-tertiary)", userSelect: "none",
+                    background: gutter[row.type], borderRight: "1px solid var(--color-border-secondary)",
+                    fontSize: 11,
+                  }}>
+                    {row.new ?? ""}
+                  </td>
+                  {/* Prefix */}
+                  <td style={{
+                    width: 20, textAlign: "center", padding: "1px 4px",
+                    color: color[row.type], userSelect: "none",
+                    background: gutter[row.type], borderRight: "1px solid var(--color-border-secondary)",
+                  }}>
+                    {prefix[row.type]}
+                  </td>
+                  {/* Content */}
+                  <td style={{
+                    padding: "1px 12px", color: color[row.type],
+                    whiteSpace: "pre", lineHeight: 1.6,
+                  }}>
+                    {row.text}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function calcCost(u, providerKey) {
+  const p = PRICING[providerKey];
+  return (u.inputTokens / 1_000_000) * p.input + (u.outputTokens / 1_000_000) * p.output;
+}
+
+function UsagePanel({ usage }) {
+  const claudeCost = calcCost(usage.claude, "claude");
+  const openaiCost = calcCost(usage.openai, "openai");
+  const totalCost  = claudeCost + openaiCost;
+  const totalCalls = usage.claude.calls + usage.openai.calls;
+
+  const divider = <div style={{ borderTop: "1px solid var(--color-border-tertiary)", margin: "8px 0" }} />;
+
+  const providerBlock = (label, model, u, cost) => {
+    if (u.calls === 0) return null;
+    return (
+      <div style={{ marginBottom: 8 }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", marginBottom: 3 }}>
+          <span style={{ fontSize: 12, fontWeight: 600 }}>{label}</span>
+          <span style={{ fontSize: 12, fontVariantNumeric: "tabular-nums" }}>${cost.toFixed(4)}</span>
+        </div>
+        <div style={{ fontSize: 11, color: "var(--color-text-tertiary)", marginBottom: 2 }}>{model}</div>
+        <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11, color: "var(--color-text-secondary)" }}>
+          <span>{u.calls} call{u.calls !== 1 ? "s" : ""}</span>
+          <span>{(u.inputTokens + u.outputTokens).toLocaleString()} tok</span>
+        </div>
+        <div style={{ display: "flex", justifyContent: "space-between", fontSize: 10, color: "var(--color-text-tertiary)" }}>
+          <span>↑ {u.inputTokens.toLocaleString()}</span>
+          <span>↓ {u.outputTokens.toLocaleString()}</span>
+        </div>
+      </div>
+    );
+  };
+
+  return (
+    <div style={{
+      background: "var(--color-background-secondary)",
+      border: "1px solid var(--color-border-tertiary)",
+      borderRadius: 8, padding: "12px 14px",
+    }}>
+      <div style={{ fontSize: 11, fontWeight: 600, letterSpacing: "0.06em", textTransform: "uppercase", color: "var(--color-text-tertiary)", marginBottom: 10 }}>
+        Usage
+      </div>
+
+      {totalCalls === 0 ? (
+        <div style={{ fontSize: 12, color: "var(--color-text-tertiary)" }}>No calls yet</div>
+      ) : (
+        <>
+          {providerBlock("Claude", "claude-sonnet-4", usage.claude, claudeCost)}
+          {usage.claude.calls > 0 && usage.openai.calls > 0 && divider}
+          {providerBlock("ChatGPT", "gpt-4o", usage.openai, openaiCost)}
+          {divider}
+          <div style={{ display: "flex", justifyContent: "space-between", fontSize: 13, fontWeight: 600 }}>
+            <span>Total</span>
+            <span>${totalCost.toFixed(4)}</span>
+          </div>
+          <div style={{ fontSize: 11, color: "var(--color-text-tertiary)", marginTop: 2 }}>
+            {totalCalls} call{totalCalls !== 1 ? "s" : ""} this session
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
 export default function ResumeAgent() {
-  const [baseMd, setBaseMd] = useState("");
+  const [baseMd, setBaseMdRaw] = useState(() => localStorage.getItem("baseMd") ?? "");
+  function setBaseMd(val) { setBaseMdRaw(val); localStorage.setItem("baseMd", val); }
   const [jobDesc, setJobDesc] = useState("");
   const [fitAnalysis, setFitAnalysis] = useState("");
   const [plainText, setPlainText] = useState("");
@@ -435,14 +657,34 @@ export default function ResumeAgent() {
   const [status, setStatus] = useState("");
   const [error, setError] = useState("");
   const [provider, setProvider] = useState("claude");
-  const [openaiKey, setOpenaiKey] = useState(OPENAI_KEY);
+  const [claudeKeyInput, setClaudeKeyInput] = useState(() => localStorage.getItem("claudeKey") ?? "");
+  const [openaiKeyInput, setOpenaiKeyInput] = useState(() => localStorage.getItem("openaiKey") ?? "");
+  const claudeKey = claudeKeyInput.trim() || ANTHROPIC_KEY;
+  const openaiKey = openaiKeyInput.trim() || OPENAI_KEY;
+
+  function saveClaudeKey(v) { setClaudeKeyInput(v); if (v.trim()) localStorage.setItem("claudeKey", v); else localStorage.removeItem("claudeKey"); }
+  function saveOpenaiKey(v) { setOpenaiKeyInput(v); if (v.trim()) localStorage.setItem("openaiKey", v); else localStorage.removeItem("openaiKey"); }
+  function clearClaudeKey() { setClaudeKeyInput(""); localStorage.removeItem("claudeKey"); }
+  function clearOpenaiKey() { setOpenaiKeyInput(""); localStorage.removeItem("openaiKey"); }
+  const emptyUsage = () => ({ inputTokens: 0, outputTokens: 0, calls: 0 });
+  const [usage, setUsage] = useState({ claude: emptyUsage(), openai: emptyUsage() });
+  const [showDiff, setShowDiff] = useState(false);
+  const [keysOpen, setKeysOpen] = useState(false);
+
+  function addUsage({ inputTokens, outputTokens }) {
+    setUsage(u => ({
+      ...u,
+      [provider]: {
+        inputTokens: u[provider].inputTokens + inputTokens,
+        outputTokens: u[provider].outputTokens + outputTokens,
+        calls: u[provider].calls + 1,
+      },
+    }));
+  }
 
   async function analyse() {
     if (!baseMd.trim() || !jobDesc.trim()) {
       setError("Both inputs are required."); return;
-    }
-    if (provider === "openai" && !openaiKey.trim()) {
-      setError("Enter your OpenAI API key to use ChatGPT."); return;
     }
     setError(""); setFitAnalysis(""); setPlainText(""); setLatex("");
     setActiveStep(1);
@@ -483,9 +725,10 @@ Only include ones genuinely applicable to my background — don't pad.
 2-3 sentences: how the resume should be framed given this fit — what to lead with, what to de-emphasise, what NOT to overstate.`,
       }],
         "You are a senior recruiter and career strategist. Provide an honest, precise fit analysis. Do not flatter. Point out real gaps. Use specific evidence from both documents.",
-        provider, openaiKey
+        provider, claudeKey, openaiKey
       );
-      setFitAnalysis(result);
+      addUsage(result);
+      setFitAnalysis(result.text);
       setActiveStep(1);
       setStatus("");
     } catch (e) {
@@ -497,7 +740,7 @@ Only include ones genuinely applicable to my background — don't pad.
   async function writeResume() {
     setActiveStep(2);
     setStatus("Writing tailored resume...");
-    setPlainText(""); setLatex("");
+    setPlainText(""); setLatex(""); setShowDiff(false);
     try {
       const result = await callLLM([{
         role: "user",
@@ -540,9 +783,10 @@ ${fitAnalysis}
 Output: complete plain-text resume only. No commentary, no preamble.`,
       }],
         "You are a precise resume writer. You only use facts from the provided resume. You never invent experience. You write tight, data-driven bullets with no weasel words.",
-        provider, openaiKey
+        provider, claudeKey, openaiKey
       );
-      setPlainText(result);
+      addUsage(result);
+      setPlainText(result.text);
       setActiveStep(2);
       setStatus("");
     } catch (e) {
@@ -587,9 +831,10 @@ Example:
 Do NOT use a two-row tabular layout that puts company+date on one line and title on the next. Everything must be on a single line: Company | Title on the left, Date on the right.`,
       }],
         "You are a LaTeX expert. Convert resumes to clean, immediately compilable LaTeX. Output only raw LaTeX.",
-        provider, openaiKey
+        provider, claudeKey, openaiKey
       );
-      setLatex(result.replace(/```latex|```/g, "").trim());
+      addUsage(result);
+      setLatex(result.text.replace(/```latex|```/g, "").trim());
       setActiveStep(4);
       setStatus("Done.");
     } catch (e) {
@@ -609,7 +854,8 @@ Do NOT use a two-row tabular layout that puts company+date on one line and title
   }
 
   return (
-    <div style={{ maxWidth: 740, margin: "0 auto", padding: "20px 0 48px" }}>
+    <div style={{ maxWidth: 980, margin: "0 auto", padding: "20px 0 48px", display: "flex", gap: 24, alignItems: "flex-start" }}>
+    <div style={{ flex: 1, minWidth: 0 }}>
 
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: 20 }}>
         <div>
@@ -624,23 +870,7 @@ Do NOT use a two-row tabular layout that puts company+date on one line and title
         </div>
       </div>
 
-      {provider === "openai" && (
-        <div style={{ ...S.card, marginBottom: 16 }}>
-          <label style={S.label}>OpenAI API key</label>
-          <input
-            style={S.input}
-            type="password"
-            placeholder="sk-..."
-            value={openaiKey}
-            onChange={e => setOpenaiKey(e.target.value)}
-          />
-          <p style={{ fontSize: 11, color: "var(--color-text-tertiary)", margin: "6px 0 0" }}>
-            Used only for the three pipeline steps. Job description URL fetching still uses Claude.
-          </p>
-        </div>
-      )}
-
-      <StepBar active={activeStep} />
+<StepBar active={activeStep} />
 
       {/* Inputs */}
       <div style={S.card}>
@@ -648,7 +878,7 @@ Do NOT use a two-row tabular layout that puts company+date on one line and title
       </div>
 
       <div style={S.card}>
-        <JdInput jobDesc={jobDesc} setJobDesc={setJobDesc} provider={provider} openaiKey={openaiKey} />
+        <JdInput jobDesc={jobDesc} setJobDesc={setJobDesc} provider={provider} claudeKey={claudeKey} openaiKey={openaiKey} />
       </div>
 
       {error && (
@@ -671,16 +901,16 @@ Do NOT use a two-row tabular layout that puts company+date on one line and title
               <button style={S.outlineBtn} onClick={analyse}>Re-analyse</button>
             </div>
           </div>
-          <div style={{
+          <div className="fit-analysis-md" style={{
             padding: "14px 16px",
             background: "var(--color-background-info)",
             border: "1px solid var(--color-border-info)",
             borderRadius: 8, fontSize: 13,
             color: "var(--color-text-primary)",
-            whiteSpace: "pre-wrap", lineHeight: 1.75,
+            lineHeight: 1.75,
             marginBottom: 14,
           }}>
-            {fitAnalysis}
+            <ReactMarkdown>{fitAnalysis}</ReactMarkdown>
           </div>
 
           {!plainText && (
@@ -703,10 +933,17 @@ Do NOT use a two-row tabular layout that puts company+date on one line and title
             <div style={S.sectionTitle}>Plain text resume — review &amp; check weasel words</div>
             <div style={{ display: "flex", gap: 8 }}>
               <CopyBtn text={plainText} />
+              <button style={S.outlineBtn} onClick={() => setShowDiff(d => !d)}>
+                {showDiff ? "Hide diff" : "See diff"}
+              </button>
               <button style={S.outlineBtn} onClick={writeResume}>Rewrite</button>
             </div>
           </div>
           <WeaselHighlight text={plainText} />
+
+          {showDiff && (
+            <DiffView oldText={baseMd} newText={plainText} onClose={() => setShowDiff(false)} />
+          )}
 
           {!latex && (
             <div style={{ marginTop: 14, display: "flex", alignItems: "center", gap: 12 }}>
@@ -746,6 +983,44 @@ Do NOT use a two-row tabular layout that puts company+date on one line and title
       {status && (
         <p style={{ fontSize: 12, color: "var(--color-text-secondary)", marginTop: 12 }}>{status}</p>
       )}
+    </div>
+    <div style={{ display: "flex", flexDirection: "column", gap: 12, width: 220, flexShrink: 0 }}>
+      <div style={{
+        background: "var(--color-background-secondary)",
+        border: "1px solid var(--color-border-tertiary)",
+        borderRadius: 8, padding: "12px 14px",
+        position: "sticky", top: 20,
+      }}>
+        <button
+          onClick={() => setKeysOpen(o => !o)}
+          style={{ display: "flex", justifyContent: "space-between", alignItems: "center", width: "100%", background: "none", border: "none", padding: 0, cursor: "pointer", marginBottom: keysOpen ? 10 : 0 }}
+        >
+          <span style={{ fontSize: 11, fontWeight: 600, letterSpacing: "0.06em", textTransform: "uppercase", color: "var(--color-text-tertiary)" }}>API Keys</span>
+          <span style={{ fontSize: 10, color: "var(--color-text-tertiary)" }}>{keysOpen ? "▲" : "▼"}</span>
+        </button>
+        {keysOpen && (
+          <>
+            <ApiKeyInput
+              label="Anthropic"
+              storageKey="claudeKey"
+              envFallback={ANTHROPIC_KEY}
+              value={claudeKeyInput}
+              onChange={saveClaudeKey}
+              onClear={clearClaudeKey}
+            />
+            <ApiKeyInput
+              label="OpenAI"
+              storageKey="openaiKey"
+              envFallback={OPENAI_KEY}
+              value={openaiKeyInput}
+              onChange={saveOpenaiKey}
+              onClear={clearOpenaiKey}
+            />
+          </>
+        )}
+      </div>
+      <UsagePanel usage={usage} />
+    </div>
     </div>
   );
 }

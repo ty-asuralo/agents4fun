@@ -64,3 +64,13 @@ body {
   color: var(--color-text-primary);
   padding: 0 24px;
 }
+
+/* Markdown rendered inside fit analysis box */
+.fit-analysis-md > :first-child { margin-top: 0; }
+.fit-analysis-md > :last-child  { margin-bottom: 0; }
+.fit-analysis-md h1, .fit-analysis-md h2, .fit-analysis-md h3 { font-size: 13px; font-weight: 600; margin: 12px 0 4px; }
+.fit-analysis-md p  { margin: 4px 0; }
+.fit-analysis-md ul, .fit-analysis-md ol { margin: 4px 0; padding-left: 20px; }
+.fit-analysis-md li { margin: 2px 0; }
+.fit-analysis-md strong { font-weight: 600; }
+.fit-analysis-md code { font-family: var(--font-mono); background: var(--color-background-tertiary); padding: 1px 4px; border-radius: 3px; }
