@@ -670,6 +670,8 @@ export default function ResumeAgent() {
   const [usage, setUsage] = useState({ claude: emptyUsage(), openai: emptyUsage() });
   const [showDiff, setShowDiff] = useState(false);
   const [keysOpen, setKeysOpen] = useState(false);
+  const [rewriteInstructions, setRewriteInstructions] = useState("");
+  const [originalStrategy, setOriginalStrategy] = useState("");
 
   function addUsage({ inputTokens, outputTokens }) {
     setUsage(u => ({
@@ -728,7 +730,12 @@ Only include ones genuinely applicable to my background — don't pad.
         provider, claudeKey, openaiKey
       );
       addUsage(result);
-      setFitAnalysis(result.text);
+      const strategyMatch = result.text.match(/###\s*Writing strategy\s*\n([\s\S]*?)(?=\n###|$)/i);
+      const strategy = strategyMatch ? strategyMatch[1].trim() : "";
+      const fitText = result.text.replace(/\n?###\s*Writing strategy[\s\S]*$/i, "").trim();
+      setFitAnalysis(fitText);
+      setOriginalStrategy(strategy);
+      setRewriteInstructions(strategy);
       setActiveStep(1);
       setStatus("");
     } catch (e) {
@@ -754,7 +761,7 @@ ${jobDesc}
 
 ## Fit analysis (use this to guide emphasis):
 ${fitAnalysis}
-
+${rewriteInstructions.trim() ? `\n## Rewrite instructions (follow these above all else):\n${rewriteInstructions.trim()}` : ""}
 ## Rules — follow all of these:
 
 ### Content integrity
@@ -763,10 +770,18 @@ ${fitAnalysis}
 - If a metric isn't in the base resume, do not add one
 - This is MY resume — keep it experience-centered, not JD-centered
 
-### ATS optimisation (light touch)
-- Naturally incorporate the ATS keywords from the fit analysis where they genuinely apply
-- Do not keyword-stuff or force keywords where they don't fit
-- Section headings should use standard names (Experience, Skills, Education, Projects)
+### ATS optimisation
+- Rewrite bullet phrasing to naturally mirror the exact terminology and keywords from the job description where the underlying experience genuinely matches
+- Prioritise keywords from the fit analysis's "matched skills" and "ATS keywords" sections — weave them into bullet wording, not just appended
+- Section headings must use standard ATS-safe names (Experience, Skills, Education, Projects)
+- Do not keyword-stuff or force keywords where the experience doesn't support it
+
+### Rewriting — this is a rewrite, not a copy-paste
+- Actively rephrase bullets to foreground the aspects most relevant to the JD
+- If the base resume describes an outcome generically (e.g. "improved performance"), reframe it using the JD's vocabulary where accurate (e.g. "reduced API latency" if the JD cares about latency)
+- Reorder bullets within a role to lead with the most JD-relevant accomplishments
+- You may restructure sentence phrasing entirely as long as facts, numbers, and scope come from the base resume
+- Combine or split bullets from the base resume if it makes the experience clearer or more impactful
 
 ### Writing quality — hard rules
 - NEVER use these weasel words: leveraged, utilized, synergized, facilitated, spearheaded, pioneered, transformed, revolutionized, robust, scalable, innovative, cutting-edge, passionate, driven, dynamic, proactive, thought leader, various, several, multiple, significant, substantial, impactful, meaningful
@@ -778,11 +793,10 @@ ${fitAnalysis}
 ### Structure
 - Mirror the exact section order from base.md
 - Do not add sections that don't exist in base.md
-- Reorder bullets within sections to put JD-relevant items first
 
 Output: complete plain-text resume only. No commentary, no preamble.`,
       }],
-        "You are a precise resume writer. You only use facts from the provided resume. You never invent experience. You write tight, data-driven bullets with no weasel words.",
+        "You are an expert resume writer. You actively rewrite bullets to match the job description's language and keywords — using only facts from the provided resume. You never invent experience or metrics. You write tight, ATS-optimised, data-driven bullets with no weasel words.",
         provider, claudeKey, openaiKey
       );
       addUsage(result);
@@ -914,13 +928,27 @@ Do NOT use a two-row tabular layout that puts company+date on one line and title
           </div>
 
           {!plainText && (
-            <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-              <PrimaryBtn onClick={writeResume} disabled={activeStep === 2}>
-                Looks good — write resume
-              </PrimaryBtn>
-              <span style={{ fontSize: 12, color: "var(--color-text-tertiary)" }}>
-                Review the analysis above before proceeding
-              </span>
+            <div>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
+                <label style={S.label}>Rewrite instructions</label>
+                {originalStrategy && rewriteInstructions !== originalStrategy && (
+                  <button style={{ ...S.outlineBtn, fontSize: 11 }} onClick={() => setRewriteInstructions(originalStrategy)}>Reset to model suggestion</button>
+                )}
+              </div>
+              <textarea
+                style={{ ...S.textarea, minHeight: 80, marginBottom: 12 }}
+                placeholder="e.g. Emphasize backend systems work, lead with the infra migration project, de-emphasize management experience."
+                value={rewriteInstructions}
+                onChange={e => setRewriteInstructions(e.target.value)}
+              />
+              <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+                <PrimaryBtn onClick={writeResume} disabled={activeStep === 2}>
+                  Looks good — write resume
+                </PrimaryBtn>
+                <span style={{ fontSize: 12, color: "var(--color-text-tertiary)" }}>
+                  Edit instructions above before proceeding
+                </span>
+              </div>
             </div>
           )}
         </div>
@@ -944,6 +972,21 @@ Do NOT use a two-row tabular layout that puts company+date on one line and title
           {showDiff && (
             <DiffView oldText={baseMd} newText={plainText} onClose={() => setShowDiff(false)} />
           )}
+
+          <div style={{ marginTop: 14 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
+              <label style={S.label}>Rewrite instructions</label>
+              {originalStrategy && rewriteInstructions !== originalStrategy && (
+                <button style={{ ...S.outlineBtn, fontSize: 11 }} onClick={() => setRewriteInstructions(originalStrategy)}>Reset to model suggestion</button>
+              )}
+            </div>
+            <textarea
+              style={{ ...S.textarea, minHeight: 60 }}
+              placeholder="e.g. Emphasize backend systems work, lead with the infra migration project."
+              value={rewriteInstructions}
+              onChange={e => setRewriteInstructions(e.target.value)}
+            />
+          </div>
 
           {!latex && (
             <div style={{ marginTop: 14, display: "flex", alignItems: "center", gap: 12 }}>
@@ -975,7 +1018,6 @@ Do NOT use a two-row tabular layout that puts company+date on one line and title
           />
           <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 8 }}>
             <button style={S.outlineBtn} onClick={newJob}>New job description</button>
-            <button style={{ ...S.outlineBtn, fontSize: 11 }} onClick={reset}>Start over</button>
           </div>
         </div>
       )}
